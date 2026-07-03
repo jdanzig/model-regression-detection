@@ -1,0 +1,56 @@
+name: Model Regression Gate
+
+# Runs on every PR that could change model behavior. A regression below threshold
+# fails the required check and blocks the merge, and posts a scorecard comment.
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "eval/**"
+      - ".github/workflows/regression.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  regression-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run regression gate
+        id: gate
+        # REGRESSION_CANDIDATE picks the candidate config; in a real repo this would be the
+        # branch's config. We capture the exit code so we can comment before failing.
+        env:
+          REGRESSION_CANDIDATE: ${{ vars.REGRESSION_CANDIDATE || 'v2' }}
+          # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}   # uncomment to use the LLM judge
+        run: |
+          set +e
+          python -m app.cli gate --scorecard scorecard.md
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Post scorecard comment
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('scorecard.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+      - name: Enforce gate (fail the check on regression)
+        if: steps.gate.outputs.exit_code != '0'
+        run: |
+          echo "::error::Model regression detected — see the scorecard comment."
+          exit 1
