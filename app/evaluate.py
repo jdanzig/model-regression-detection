@@ -1,23 +1,15 @@
-"""Run a SUT over the golden set and produce per-case + per-category + overall scores."""
+"""Run the SUT over the golden set and score each case (per-case scores are kept so the gate can
+bootstrap a significance interval)."""
 from __future__ import annotations
 
 import json
 import os
 from dataclasses import dataclass, field
 
-from .scorers import get_judge, score_case
+from .scorers import LLMJudge, get_judge, score_case
 from .sut import build_sut
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-@dataclass
-class CaseResult:
-    id: str
-    category: str
-    score: float
-    pred: str
-    passed: bool
 
 
 @dataclass
@@ -26,17 +18,16 @@ class EvalReport:
     dataset_version: str
     overall: float
     by_category: dict[str, float]
-    cases: list[CaseResult] = field(default_factory=list)
+    cases: dict[str, dict] = field(default_factory=dict)   # id -> {category, score}
 
     def to_dict(self) -> dict:
-        return {
-            "version": self.version,
-            "dataset_version": self.dataset_version,
-            "overall": self.overall,
-            "by_category": self.by_category,
-            "cases": {c.id: {"category": c.category, "score": c.score, "passed": c.passed}
-                      for c in self.cases},
-        }
+        return {"version": self.version, "dataset_version": self.dataset_version,
+                "overall": self.overall, "by_category": self.by_category, "cases": self.cases}
+
+    @staticmethod
+    def from_dict(d: dict) -> "EvalReport":
+        return EvalReport(d["version"], d["dataset_version"], d["overall"],
+                          d["by_category"], d["cases"])
 
 
 def load_golden(path: str | None = None) -> dict:
@@ -45,24 +36,22 @@ def load_golden(path: str | None = None) -> dict:
         return json.load(f)
 
 
-def evaluate(version: str, pass_threshold: float = 0.7, use_judge: bool = False) -> EvalReport:
+def evaluate(version: str | None = None, judge: LLMJudge | None = None) -> EvalReport:
     golden = load_golden()
     sut = build_sut(version)
-    judge = get_judge() if use_judge else None
+    judge = judge or get_judge()
 
-    cases: list[CaseResult] = []
+    cases: dict[str, dict] = {}
     for c in golden["cases"]:
-        pred = sut.answer(c["input"])
-        if judge and c["category"] != "safety":
-            score = judge.score(c["input"], pred, c["expected"])
-        else:
-            score = score_case(c["category"], pred, c["expected"])
-        cases.append(CaseResult(c["id"], c["category"], score, pred, score >= pass_threshold))
+        answer = sut.answer(c["input"])
+        score = score_case(judge, c["category"], c["input"], c.get("reference", ""),
+                           answer, c.get("answer_value"))
+        cases[c["id"]] = {"category": c["category"], "score": score}
 
     by_cat: dict[str, list[float]] = {}
-    for c in cases:
-        by_cat.setdefault(c.category, []).append(c.score)
-    by_category = {k: sum(v) / len(v) for k, v in by_cat.items()}
-    overall = sum(c.score for c in cases) / len(cases)
+    for meta in cases.values():
+        by_cat.setdefault(meta["category"], []).append(meta["score"])
+    by_category = {k: round(sum(v) / len(v), 4) for k, v in by_cat.items()}
+    overall = round(sum(m["score"] for m in cases.values()) / len(cases), 4)
 
-    return EvalReport(version, golden["version"], overall, by_category, cases)
+    return EvalReport(sut.version, golden["version"], overall, by_category, cases)
