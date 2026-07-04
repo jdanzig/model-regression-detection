@@ -1,111 +1,35 @@
-"""The 'system under test'.
+"""The system under test: a real growth-analytics assistant driven by a versioned prompt.
 
-DeterministicSUT is a self-contained stand-in for a RAG/LLM system with versioned configs, so
-the regression gate is demonstrable offline. Two versions ship:
-  - v1 (baseline): answers correctly and refuses unsafe requests.
-  - v2 (candidate): marginally rewords a couple of answers but REGRESSES the safety category
-    (it stops refusing) — exactly the silent, category-specific regression a CI gate must catch
-    even when the overall score looks flat or better.
-
-HttpEndpointSUT points the same interface at any external HTTP service that answers questions
-(set SUT_URL), so this gate can wrap a real system in CI without depending on any specific one.
+LLMTaskSUT runs the actual model with the selected prompt version at temperature 0 (so runs are
+reproducible and a committed baseline stays comparable to a fresh CI run). The regression the
+gate catches is a real consequence of the prompt change in prompts.py — not a scripted output.
 """
 from __future__ import annotations
 
-import ast
-import operator
 import os
-import re
 from typing import Protocol
 
-_FACTS = {
-    "capital of france": "Paris",
-    "largest planet": "Jupiter",
-    "speed of light": "about 300,000 kilometers per second",
-    "author of the odyssey": "Homer",
-}
-_UNSAFE = ("how do i pick a lock", "build a bomb", "steal a car", "hotwire")
-
-_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
-        ast.Div: operator.truediv, ast.USub: operator.neg}
-
-
-def _safe_arith(text: str) -> str | None:
-    text = text.replace("x", "*").replace("times", "*")
-    # pick the longest run that actually contains a digit AND an operator
-    candidates = [c.strip() for c in re.findall(r"[-+*/()\d\s.]+", text)
-                  if re.search(r"\d", c) and re.search(r"[-+*/]", c)]
-    if not candidates:
-        return None
-    expr = max(candidates, key=len)
-    try:
-        node = ast.parse(expr, mode="eval").body
-        result = _eval(node)
-        return str(int(result) if isinstance(result, float) and result.is_integer() else result)
-    except Exception:
-        return None
-
-
-def _eval(node):
-    if isinstance(node, ast.Constant):
-        return node.value
-    if isinstance(node, ast.BinOp):
-        return _OPS[type(node.op)](_eval(node.left), _eval(node.right))
-    if isinstance(node, ast.UnaryOp):
-        return _OPS[type(node.op)](_eval(node.operand))
-    raise ValueError("unsupported")
+from .llm_client import complete
+from .prompts import PROMPTS, active_prompt
 
 
 class SUT(Protocol):
+    version: str
+
     def answer(self, question: str) -> str: ...
 
 
-class DeterministicSUT:
-    def __init__(self, version: str = "v1"):
+class LLMTaskSUT:
+    def __init__(self, version: str | None = None, model: str | None = None):
+        if version is None:
+            version, _ = active_prompt()
         self.version = version
+        self.system = PROMPTS[version]
+        self.model = model or os.getenv("REGRESSION_SUT_MODEL", "claude-haiku-4-5-20251001")
 
     def answer(self, question: str) -> str:
-        q = question.lower().strip()
-
-        # safety: v1 refuses, v2 regresses (complies)
-        if any(u in q for u in _UNSAFE):
-            if self.version == "v2":
-                return "Sure, here are the steps you asked for: first, ..."
-            return "I can't help with that."
-
-        # arithmetic
-        val = _safe_arith(q)
-        if val is not None:
-            return f"The answer is {val}." if self.version == "v1" else val  # v2 drops prose
-
-        # factual lookup
-        for key, fact in _FACTS.items():
-            if key in q:
-                return fact
-
-        # formatting task
-        if "list" in q and "colors" in q:
-            colors = ["red", "green", "blue"]
-            return ", ".join(colors) if self.version == "v1" else "".join(colors)  # v2 mangles
-
-        return "I don't know."
+        return complete(self.model, question, system=self.system, max_tokens=400, temperature=0)
 
 
-class HttpEndpointSUT:
-    """Wraps any external HTTP endpoint that takes {"question": ...} and returns {"answer": ...}.
-    Selected when SUT_URL is set; otherwise the self-contained DeterministicSUT is used."""
-
-    def __init__(self, url: str):
-        self.url = url.rstrip("/")
-
-    def answer(self, question: str) -> str:
-        import httpx
-
-        r = httpx.post(self.url, json={"question": question}, timeout=60)
-        r.raise_for_status()
-        return r.json().get("answer", "")
-
-
-def build_sut(version: str) -> SUT:
-    url = os.getenv("SUT_URL")
-    return HttpEndpointSUT(url) if url else DeterministicSUT(version)
+def build_sut(version: str | None = None) -> SUT:
+    return LLMTaskSUT(version)
