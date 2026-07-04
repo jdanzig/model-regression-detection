@@ -25,7 +25,15 @@ BASELINE_PATH = os.path.join(HERE, "eval", "baseline.json")
 LABELS_PATH = os.path.join(HERE, "eval", "judge_labels.json")
 
 
+def _has_key() -> bool:
+    k = os.getenv("ANTHROPIC_API_KEY", "")
+    return bool(k) and k != "sk-ant-..."
+
+
 def cmd_baseline(args) -> int:
+    if not _has_key():
+        print("ANTHROPIC_API_KEY not set — the baseline needs real model calls.", file=sys.stderr)
+        return 2
     report = evaluate(version=args.version)
     with open(BASELINE_PATH, "w", encoding="utf-8") as f:
         json.dump(report.to_dict(), f, indent=1)
@@ -46,6 +54,19 @@ def _load_validation() -> dict | None:
 
 
 def cmd_gate(args) -> int:
+    # Graceful skip: with no API key (e.g. a public repo whose owner hasn't configured the
+    # ANTHROPIC_API_KEY secret) the gate can't run real model calls. Skip cleanly and PASS
+    # rather than error, so CI shows an intentional skip instead of a confusing red.
+    if not _has_key():
+        msg = ("## Model Regression Gate — ⏭️ skipped\n\n"
+               "No `ANTHROPIC_API_KEY` configured, so the gate (which makes real model calls) "
+               "did not run. Add the key as a repo secret to enable it, or run `make gate` "
+               "locally with a key in `.env`.")
+        print(msg)
+        if args.scorecard:
+            with open(args.scorecard, "w", encoding="utf-8") as f:
+                f.write(msg)
+        return 0
     if not os.path.exists(BASELINE_PATH):
         print("no baseline found — run `baseline` first", file=sys.stderr)
         return 2
