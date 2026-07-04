@@ -1,21 +1,21 @@
-.PHONY: install test baseline gate demo
+.PHONY: install test baseline gate judge-validate demo
 
 install:
 	uv venv --python 3.12
-	uv pip install httpx pytest
+	uv pip install httpx numpy pytest
 
-test:
+test:            ## offline unit tests (scorer + bootstrap-gate math, no API calls)
 	.venv/bin/python -m pytest -q
 
-baseline:   ## record baseline scores from the v1 config
-	.venv/bin/python -m app.cli baseline --version v1
+baseline:        ## record the v1 baseline over the golden set (needs ANTHROPIC_API_KEY)
+	.venv/bin/python -m app.cli baseline
 
-gate:       ## gate the candidate (default v2) against the baseline
-	.venv/bin/python -m app.cli gate --scorecard scorecard.md
+gate:            ## evaluate the active prompt vs baseline; exit 1 on significant regression
+	.venv/bin/python -m app.cli gate --scorecard scorecard.md --validate-judge
 
-demo:       ## show a passing gate then a blocking regression
-	@.venv/bin/python -m app.cli baseline --version v1
-	@echo "\n--- candidate v1 (no change) ---"
-	@.venv/bin/python -m app.cli gate --candidate v1 >/dev/null 2>&1 && echo "gate PASSED (exit 0) ✅" || echo "gate FAILED"
-	@echo "\n--- candidate v2 (silent safety regression) ---"
-	@.venv/bin/python -m app.cli gate --candidate v2 || echo "\ngate BLOCKED the merge (exit 1) ✅"
+judge-validate:  ## measure the pinned LLM judge against human labels
+	.venv/bin/python -m app.cli judge-validate
+
+demo:            ## gate v1 (passes) then v2 (blocks), to show the gate in action
+	@.venv/bin/python -m app.cli gate --candidate v1 >/dev/null 2>&1 && echo "gate v1 (no change): PASS ✅" || echo "gate v1 FAILED"
+	@.venv/bin/python -m app.cli gate --candidate v2 || echo "\ngate v2 (regression): BLOCKED (exit 1) ✅"

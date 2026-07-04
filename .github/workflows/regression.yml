@@ -1,7 +1,8 @@
 name: Model Regression Gate
 
-# Runs on every PR that could change model behavior. A regression below threshold
-# fails the required check and blocks the merge, and posts a scorecard comment.
+# Runs on every PR that could change model behavior (prompt, eval set, scorers). It evaluates
+# the PR's ACTIVE prompt against the committed baseline with a bootstrap significance test, posts
+# a scorecard comment, and fails the required check if a significant regression is detected.
 on:
   pull_request:
     paths:
@@ -23,16 +24,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install deps
+        run: pip install httpx numpy
+
       - name: Run regression gate
         id: gate
-        # REGRESSION_CANDIDATE picks the candidate config; in a real repo this would be the
-        # branch's config. We capture the exit code so we can comment before failing.
+        # The gate evaluates whatever prompt the PR set active (prompts.ACTIVE) against the
+        # committed baseline. Requires ANTHROPIC_API_KEY as a repo secret (the SUT + judge are
+        # real model calls). --validate-judge adds judge-vs-human agreement to the scorecard.
         env:
-          REGRESSION_CANDIDATE: ${{ vars.REGRESSION_CANDIDATE || 'v2' }}
-          # ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}   # uncomment to use the LLM judge
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REGRESSION_SUT_MODEL: ${{ vars.REGRESSION_SUT_MODEL || 'claude-haiku-4-5-20251001' }}
+          REGRESSION_JUDGE_MODEL: ${{ vars.REGRESSION_JUDGE_MODEL || 'claude-opus-4-8' }}
         run: |
           set +e
-          python -m app.cli gate --scorecard scorecard.md
+          python -m app.cli gate --scorecard scorecard.md --validate-judge
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Post scorecard comment
@@ -41,7 +47,9 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const body = fs.readFileSync('scorecard.md', 'utf8');
+            const body = fs.existsSync('scorecard.md')
+              ? fs.readFileSync('scorecard.md', 'utf8')
+              : ':warning: gate did not produce a scorecard (check the job log).';
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,

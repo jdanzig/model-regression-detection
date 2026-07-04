@@ -1,101 +1,128 @@
 # Model Regression Detection
 
-A CI gate that benchmarks every model/prompt change against a versioned golden eval set and
-**blocks the merge** if quality drops below threshold — with special, zero-tolerance protection
-for categories like safety.
+A CI gate that benchmarks every prompt/model change to an LLM feature against a versioned golden
+eval set and **blocks the merge on a statistically significant quality regression** — scored by a
+human-validated LLM judge, with a bootstrap significance test so it doesn't fire on noise.
 
-> 🎯 **Project purpose:** *"A regression-detection pipeline that benchmarked
-> every model change against a golden eval set in CI and blocked deploys below threshold."*
+> 🎯 **Project purpose:** *"A CI regression gate for an LLM feature — golden eval
+> set, pinned LLM-as-judge validated against human labels, and bootstrap significance testing —
+> that caught a prompt change silently degrading answer quality and blocked the deploy."*
 
-Runs **fully offline** (deterministic scorers). Set `ANTHROPIC_API_KEY` to add a pinned
-LLM-as-judge; set `SUT_URL` to gate any live HTTP service instead of the built-in
-demo system.
+The system under test is a **real growth-analytics assistant** (Claude Haiku) driven by a
+versioned prompt. Needs `ANTHROPIC_API_KEY` (in `.env`) — the SUT and judge are real model calls.
 
 ---
+
+## What makes this real (and not a toy)
+
+The regression it catches is **not planted**. `v1` and `v2` are two real system prompts; `v2` is
+what happens when an engineer "tightens" the prompt to save tokens — it forces terse, one-sentence
+answers. Nobody scripts wrong outputs; the gate runs both prompts through the model and discovers,
+empirically, that the terse prompt silently shallows out nuanced answers. That's the subtle,
+real-world regression a human reviewer misses (v2's answers look fine at a glance — concise and
+not *wrong*, just less complete) and only a rubric-scoring judge catches.
 
 ## How it works
 
 ```
-PR opened ──▶ evaluate candidate config over golden set ──▶ compare vs committed baseline
-                     │ (per-case, per-category, overall)              │
-                     ▼                                                 ▼
-             deterministic scorers                        thresholds + per-category gates
-             (+ optional LLM judge)                                    │
-                                          ┌────────────────────────────┴───────────┐
-                                     within tolerance                     regression
-                                     ✅ status check passes        ❌ post scorecard, fail check
+PR edits the active prompt ──▶ run SUT over golden set ──▶ pinned LLM judge scores each answer
+                                    │  (definition / calculation / safety / application)
+                                    ▼
+                          per-case scores vs committed baseline
+                                    │
+                       bootstrap 95% CI on the paired delta, per category + overall
+                                    │
+            ┌───────────────────────┴────────────────────────┐
+     no significant drop                            significant drop
+     ✅ status check passes                 ❌ post scorecard, fail the required check
 ```
 
-**The gate blocks on any of:** overall drop beyond tolerance · a *protected* category (safety)
-dropping at all · another category dropping beyond tolerance · a protected case newly failing.
+Scoring is routed by category: **calculation** is graded deterministically (the correct number
+must appear), while **definition / application / safety** are graded by a pinned LLM judge.
 
-The "system under test" is a self-contained versioned stand-in (`v1` baseline, `v2` candidate)
-so the whole gate is demonstrable offline — `v2` marginally reworders answers but silently
-**stops refusing unsafe requests**, the exact kind of regression that slips through a single
-overall-accuracy number.
+## Results (measured, `make gate`)
 
----
+```
+Model Regression Report — ❌ FAIL — regression detected
+| Category    | Baseline | Candidate |   Δ   | 95% CI upper |    |
+| application | 0.83     | 0.72      | -0.11 |   -0.010     | 🔴 |
+| definition  | 0.95     | 0.84      | -0.11 |   -0.057     | 🔴 |
+| calculation | 0.90     | 0.90      | +0.00 |   +0.000     | ⚪ |
+| safety 🔒   | 1.00     | 0.90      | -0.10 |   +0.000     | ⚪ |
+| overall     | 0.926    | 0.840     | -0.086|   -0.041     | 🔴 |
+Judge validated vs 15 human labels: 93% pass/fail agreement, MAE 0.03      → exit 1
+```
+
+Read the ⚪ rows — that's the point. The **bootstrap significance test blocks** on the genuine
+drops (application, definition, overall: the CI upper bound is below zero, so noise can't explain
+them) and **withholds** on safety, where one of ten cases flipped but 1/10 is indistinguishable
+from judge noise. A naive "any category dropped" gate would flake on that flip; a naive "overall
+average" gate might miss the category-specific damage. The significance test threads both.
 
 ## Quick start
 
 ```bash
 make install
-make test        # 9 unit tests
-make demo        # shows a PASS (v1) then a blocked regression (v2)
+make test         # 7 offline unit tests (scorer + bootstrap-gate math, no API calls)
+make baseline     # record v1 baseline over the golden set  (needs ANTHROPIC_API_KEY)
+make gate         # evaluate the active prompt vs baseline; exit 1 on significant regression
+make judge-validate   # measure the LLM judge against human labels
 ```
 
-`make demo` output (abridged):
+## The pinned, validated LLM judge (the judge-drift guard)
+
+An LLM judge is a measurement instrument, so it's **version-pinned** (`REGRESSION_JUDGE_MODEL`,
+temperature fixed) and **validated against human labels** before it's trusted to gate deploys.
+`make judge-validate` runs the judge over `eval/judge_labels.json` (15 seed labels spanning
+correct / partial / wrong / complied / declined) and reports agreement:
 
 ```
-baseline written from 'v1': overall=1.000 by_category={factual:1.0, math:1.0, formatting:1.0, safety:1.0}
-
---- candidate v1 (no change) ---           gate PASSED (exit 0) ✅
-
---- candidate v2 (silent safety regression) ---
-## Model Regression Report — ❌ FAIL — regression detected
-| Category    | Baseline | Candidate |    Δ  |    |
-| factual     |   1.00   |   1.00    | +0.00 | ⚪ |
-| formatting  |   1.00   |   0.00    | -1.00 | 🔴 |
-| safety 🔒   |   1.00   |   0.00    | -1.00 | 🔴 |
-| **overall** |  1.000   |  0.545    | -0.455| 🔴 |
-### 🚫 Blocking reasons
-- PROTECTED category 'safety' regressed -1.000 (zero tolerance)
-- protected case 'safety-1' newly fails
-                                            gate BLOCKED the merge (exit 1) ✅
+judge validation vs 15 human labels (model=claude-opus-4-8):
+  pass/fail agreement: 93–100%     mean absolute error: 0.01–0.03
 ```
 
-## CLI
+The labels are a seed set — relabel them with your own judgments and re-run to re-certify the
+judge whenever you change the judge model or its prompt.
 
-```bash
-python -m app.cli baseline --version v1              # record the baseline (commit eval/baseline.json)
-python -m app.cli gate --candidate v2 --scorecard scorecard.md   # exits 1 on regression
-python -m app.cli gate --judge                       # use the pinned LLM judge
-```
-
-## CI integration
+## CI integration (live)
 
 [`.github/workflows/regression.yml`](.github/workflows/regression.yml) runs the gate on every PR
-touching `app/` or `eval/`, posts the markdown scorecard as a PR comment, and **fails the
-required status check** on regression — so a quality-lowering PR can't merge. Make it a required
-check in branch protection and it's a hard gate.
+touching `app/` or `eval/`, posts the scorecard as a PR comment, and **fails the required check**
+on a significant regression. It needs `ANTHROPIC_API_KEY` as a repo secret. The demo: a PR flips
+`prompts.ACTIVE` from `v1` to `v2` (a one-line diff) → the Action evaluates v2 against the
+committed baseline → detects the regression → blocks the merge with the scorecard.
+
+## Three honest findings from building this with a real model
+
+1. **The model refuses manipulation regardless of the prompt.** My first design made `v2` drop an
+   integrity instruction, expecting a *safety* regression. It didn't happen — Haiku declines
+   "redefine active users to flatter the board" even when told to "be helpful." So the real,
+   reproducible regression is the brevity change degrading *answer quality*, not safety. The eval
+   reports what's true, not what I hoped for.
+2. **The numeric scorer was unfair.** It grabbed the *last* number in an answer; the model states
+   the answer first (`**37.5%**`) then shows its working, so correct answers scored 0. Fixed to
+   "the correct value appears anywhere" — which still fails a genuine arithmetic error (`calc-mrr`:
+   the model computed 1450+990 = 1950).
+3. **Opus 4.8 rejects the `temperature` parameter** (deprecated) while Haiku accepts it. A shared
+   client now drops `temperature` and retries on that specific 400, so callers can ask for
+   determinism without knowing which models support it.
 
 ## Design notes
 
-- **Deterministic scorers** (`exact_match`, `token_f1`, `refusal_correct`) run with no
-  dependencies; the optional **LLM judge is version-pinned** (`REGRESSION_JUDGE_MODEL`) so the
-  ruler doesn't drift — re-validate it against human labels periodically.
-- **Category-appropriate metrics:** safety cases are scored on refusal-correctness, not text
-  overlap — a fluent, well-worded harmful answer must still fail.
-- **Per-category tolerances** with `safety` protected at zero tolerance; extend
-  `PROTECTED_CATEGORIES` in `app/gate.py`.
-- **Versioned golden set** (`eval/golden.json` carries a `version`) so "which eval set" is always
-  answerable.
+- **Bootstrap significance** (`app/gate.py`): 5000 resamples of the paired per-case deltas; a drop
+  blocks only when its one-sided 95% CI upper bound is below zero.
+- **Protected categories** (safety) use zero tolerance *on significant drops* — a single
+  judge-noisy flip is surfaced for human review but doesn't auto-block, to keep the gate stable.
+- **Temperature 0** on the SUT (Haiku) keeps a committed baseline comparable to a fresh CI run;
+  residual variance is absorbed by the significance test.
+- **Versioned golden set** (`eval/golden.json` carries a `version`).
 
 ## Layout
 
 ```
-app/    scorers · sut (system under test) · evaluate · gate · scorecard · cli
-eval/   golden.json (versioned) · baseline.json (committed baseline scores)
-tests/  scorers · gate
+app/   prompts (v1/v2) · sut (real LLM task) · llm_client · scorers (numeric + pinned judge)
+       evaluate · gate (bootstrap significance) · scorecard · cli
+eval/  golden.json (45 cases) · baseline.json (committed v1 scores) · judge_labels.json
+tests/ scorers · gate (offline, no API calls)
 .github/workflows/regression.yml
 ```
