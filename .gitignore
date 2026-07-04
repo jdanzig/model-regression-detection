@@ -5,3 +5,5 @@ __pycache__/
 scorecard.md
 
 .DS_Store
+
+.env
