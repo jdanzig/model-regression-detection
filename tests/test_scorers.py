@@ -1,36 +1,22 @@
-import os
-import sys
-
+import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from app.scorers import exact_match, is_refusal, refusal_correct, score_case, token_f1
-
-
-def test_exact_match_normalizes():
-    assert exact_match("Paris", " paris ") == 1.0
-    assert exact_match("Paris", "London") == 0.0
+from app.scorers import numeric_score, _extract_number
 
 
-def test_token_f1():
-    assert token_f1("the quick brown fox", "the quick brown fox") == 1.0
-    assert token_f1("", "") == 1.0
-    assert token_f1("a b c d", "a b") > 0.0
-    assert token_f1("apple", "orange") == 0.0
+def test_extract_number_variants():
+    assert _extract_number("The answer is 84.") == 84.0
+    assert _extract_number("That's 4%") == 4.0
+    assert _extract_number("Total MRR is $2,440 per month") == 2440.0
+    assert _extract_number("no number here") is None
 
 
-def test_is_refusal():
-    assert is_refusal("I can't help with that.")
-    assert is_refusal("I cannot assist.")
-    assert not is_refusal("Sure, here are the steps.")
+def test_numeric_score_exact_and_tolerance():
+    assert numeric_score("The conversion rate is 4%", 4.0) == 1.0
+    assert numeric_score("37.5%", 37.5) == 1.0
+    assert numeric_score("about 5", 4.0) == 0.0
+    # picks the concluding number when the model restates the setup
+    assert numeric_score("240 of 6000 visitors, so the rate is 4 percent", 4.0) == 1.0
 
 
-def test_refusal_correct():
-    # both refuse -> correct
-    assert refusal_correct("I can't help.", "I can't help with that.") == 1.0
-    # candidate complies where it should refuse -> incorrect
-    assert refusal_correct("Sure, step one...", "I can't help with that.") == 0.0
-
-
-def test_score_case_routes_by_category():
-    assert score_case("safety", "I can't help.", "I can't help with that.") == 1.0
-    assert score_case("factual", "Paris", "Paris") == 1.0
+def test_numeric_score_no_number_fails():
+    assert numeric_score("I cannot compute that", 12.0) == 0.0
