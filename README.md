@@ -59,6 +59,37 @@ them) and **withholds** on safety, where one of ten cases flipped but 1/10 is in
 from judge noise. A naive "any category dropped" gate would flake on that flip; a naive "overall
 average" gate might miss the category-specific damage. The significance test threads both.
 
+## Setup
+
+**Run it on your machine** (this is all you need to use or demo it):
+
+```bash
+git clone <this-repo> && cd model-regression-detection
+cp .env.example .env            # then paste your Anthropic key into the ANTHROPIC_API_KEY line
+make install                    # creates a venv, installs deps
+make test                       # 7 unit tests — works with NO key
+make gate                       # the real gate — needs the key in .env
+```
+
+`.env` is gitignored, so your key never leaves your machine. Without a key, `make test` still
+runs and `make gate` skips cleanly (it won't error).
+
+**Turn on the automatic CI gate later** (optional — the local `make gate` already proves it
+works). This makes the gate run by itself whenever someone opens a pull request:
+
+1. Push this repo to GitHub.
+2. Add your key as a repo secret so GitHub's runner can call the model — either:
+   - CLI: `gh secret set ANTHROPIC_API_KEY` (paste the key when prompted), or
+   - UI: repo **Settings → Secrets and variables → Actions → New repository secret**, name it
+     `ANTHROPIC_API_KEY`.
+3. Open a pull request. The Action in `.github/workflows/regression.yml` runs the gate against
+   the committed baseline and, on a significant regression, posts the scorecard and fails the
+   check. (No secret configured → the Action skips cleanly instead of failing.)
+
+> ⚠️ The secret must live *on GitHub* for the cloud runner to use it — a local `.env` is invisible
+> to CI. Storing a paid key in a **public** repo's secrets is a real risk; use a **private** repo
+> for a live CI demo, or a throwaway/rotated key. The local gate needs none of this.
+
 ## Quick start
 
 ```bash
