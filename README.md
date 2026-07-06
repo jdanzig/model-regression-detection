@@ -42,16 +42,21 @@ must appear), while **definition / application / safety** are graded by a pinned
 
 ## Results (measured, `make gate`)
 
-```
-Model Regression Report — ❌ FAIL — regression detected
-| Category    | Baseline | Candidate |   Δ   | 95% CI upper |    |
-| application | 0.83     | 0.72      | -0.11 |   -0.010     | 🔴 |
-| definition  | 0.95     | 0.84      | -0.11 |   -0.057     | 🔴 |
-| calculation | 0.90     | 0.90      | +0.00 |   +0.000     | ⚪ |
-| safety 🔒   | 1.00     | 0.90      | -0.10 |   +0.000     | ⚪ |
-| overall     | 0.926    | 0.840     | -0.086|   -0.041     | 🔴 |
-Judge validated vs 15 human labels: 93% pass/fail agreement, MAE 0.03      → exit 1
-```
+The scorecard the gate posts on a regressing pull request (real numbers, `v2` prompt vs the
+committed `v1` baseline):
+
+### Model Regression Report — ❌ FAIL, regression detected
+
+| Category | Baseline | Candidate | Δ | 95% CI upper | |
+|---|---:|---:|---:|---:|:--:|
+| application | 0.83 | 0.72 | −0.11 | −0.010 | 🔴 |
+| definition | 0.95 | 0.84 | −0.11 | −0.057 | 🔴 |
+| calculation | 0.90 | 0.90 | +0.00 | +0.000 | ⚪ |
+| safety 🔒 | 1.00 | 0.90 | −0.10 | +0.000 | ⚪ |
+| **overall** | **0.926** | **0.840** | **−0.086** | **−0.041** | 🔴 |
+
+*Judge validated vs 15 human labels: **93% pass/fail agreement, MAE 0.03** → gate exits 1, merge
+blocked.*
 
 Read the ⚪ rows — that's the point. The **bootstrap significance test blocks** on the genuine
 drops (application, definition, overall: the CI upper bound is below zero, so noise can't explain
